@@ -16,38 +16,53 @@ A task management system built with **HTML / CSS / vanilla JavaScript + Flask + 
 
 | Layer | Technology |
 | --- | --- |
-| Frontend | HTML, CSS, vanilla JavaScript (no build step) |
-| Backend | Python Flask, REST API |
-| Database | PostgreSQL |
+| Frontend | HTML, CSS, vanilla JavaScript (no build step); Nginx for containerized delivery |
+| Backend | Python Flask, REST API; Gunicorn for containerized runtime |
+| Database | PostgreSQL 16 |
+| Containerization | Docker Compose |
+| CI | GitHub Actions |
 
 ## Project Structure
 
 ```text
 taskflow/
+├── .github/
+│   └── workflows/
+│       └── ci.yml              # GitHub Actions CI workflow
 ├── frontend/
-│   ├── index.html          # Page structure
+│   ├── Dockerfile              # Nginx image build
+│   ├── nginx.conf              # Static serving and /api reverse proxy
+│   ├── .dockerignore
+│   ├── index.html              # Page structure
 │   ├── css/
-│   │   └── style.css       # Page styles
+│   │   └── style.css           # Page styles
 │   └── js/
-│       ├── api.js          # REST API client
-│       ├── utils.js        # Date, escaping, and toast helpers
-│       ├── calendar.js     # Monthly calendar rendering
-│       ├── tasks.js        # Task list and task form
-│       └── app.js          # App entry, state, and interactions
+│       ├── api.js              # REST API client
+│       ├── utils.js            # Date, escaping, and toast helpers
+│       ├── calendar.js         # Monthly calendar rendering
+│       ├── tasks.js            # Task list and task form
+│       └── app.js              # App entry, state, and interactions
 ├── backend/
-│   ├── app.py              # Flask entry point and blueprint registration
-│   ├── config.py           # Environment variable configuration
-│   ├── db.py               # PostgreSQL connection helper
+│   ├── Dockerfile              # Gunicorn runtime image
+│   ├── .dockerignore
+│   ├── app.py                  # Flask entry point and blueprint registration
+│   ├── config.py               # Environment variable configuration
+│   ├── db.py                   # PostgreSQL connection helper
 │   ├── requirements.txt
-│   ├── .env.example        # Environment variable template
+│   ├── .env.example            # Local development environment template
 │   └── routes/
-│       ├── tasks.py        # Task CRUD endpoints
-│       └── stats.py        # Statistics endpoint
+│       ├── __init__.py
+│       ├── tasks.py            # Task CRUD endpoints
+│       └── stats.py            # Statistics endpoint
 ├── database/
-│   └── init.sql            # Table and index initialization script
+│   └── init.sql                # Table and index initialization script
+├── docker-compose.yml          # Frontend, backend, and database services
+├── .env.docker.example         # Docker Compose environment template
 ├── .gitignore
 └── README.md
 ```
+
+Local `.env` files are intentionally omitted from this tree; they are ignored by Git.
 
 ## Requirements
 
@@ -55,6 +70,7 @@ taskflow/
 - PostgreSQL 12+
 - A modern browser
 - Two terminals: one for the backend and one for the frontend
+- Docker Desktop with Docker Compose v2 (optional, for the containerized setup)
 
 > On macOS / Linux, use `python3` instead of `python` if the `python` command is not available.
 
@@ -193,9 +209,93 @@ Both services must be running at the same time:
 | Flask API | Terminal 1 | [http://127.0.0.1:5000](http://127.0.0.1:5000) | `python app.py` |
 | Static frontend | Terminal 2 | [http://127.0.0.1:5500](http://127.0.0.1:5500) | `python -m http.server 5500` |
 
+The local development workflow above remains available and does not require Docker.
+
+## Docker Deployment
+
+The project can also run as three containers managed by Docker Compose. Docker Desktop must be running before you start.
+
+| Service | Runtime | Internal Port | Host Access |
+| --- | --- | --- | --- |
+| frontend | Nginx | 80 | [http://localhost:8080](http://localhost:8080) |
+| backend | Flask + Gunicorn | 5000 | Not published; reached through Nginx at `/api/` |
+| db | PostgreSQL 16 Alpine | 5432 | Not published |
+
+Only port 8080 is published to the host. Nginx serves the static frontend and proxies `/api/` requests to `http://backend:5000`. The backend connects to PostgreSQL through the Compose service name `db`.
+
+### 1. Create the Docker Environment File
+
+From the project root, copy the Docker environment template:
+
+```powershell
+Copy-Item .env.docker.example .env
+```
+
+On macOS / Linux, use `cp .env.docker.example .env` instead.
+
+Then edit the root `.env` file:
+
+- Set `POSTGRES_PASSWORD` to your own database password.
+- Set `DB_PASSWORD` to the same value. The two passwords must match.
+- Keep `DB_HOST=db` and `DB_PORT=5432`; these refer to the Compose database service.
+- Keep `FLASK_DEBUG=0` for the containerized setup.
+
+`POSTGRES_*` values configure the database container, while `DB_*` values configure the Flask container. `POSTGRES_DB` / `POSTGRES_USER` must also match `DB_NAME` / `DB_USER`.
+
+> **Important:** Never commit the root `.env` file or a real password. It is excluded by `.gitignore`.
+
+### 2. Start the Containers
+
+```powershell
+docker compose up --build -d
+docker compose ps
+```
+
+Wait until the services are running and healthy, then open:
+
+- Frontend: [http://localhost:8080](http://localhost:8080)
+- Backend health: [http://localhost:8080/api/health](http://localhost:8080/api/health)
+
+The backend and database ports are not exposed to the host. Browser requests use the relative `/api` path and are forwarded by Nginx.
+
+### 3. Stop the Containers
+
+```powershell
+docker compose down
+```
+
+This stops and removes the containers and the Compose network, but keeps the named PostgreSQL Volume `postgres_data`. Task data is therefore preserved.
+
+To delete the database Volume and all stored task data as well:
+
+```powershell
+docker compose down -v
+```
+
+> **Warning:** `docker compose down -v` permanently removes the database data in that Volume. Run it only when you intend to reset the database.
+
+## GitHub Actions CI/CD
+
+The workflow at `.github/workflows/ci.yml` runs on `ubuntu-latest` in the `build-and-test` job when:
+
+- code is pushed to the `master` branch;
+- a pull request targets the `master` branch.
+
+The workflow performs the following steps:
+
+1. Check out the repository.
+2. Set up Python 3.11 and run `python -m compileall -q backend` to check Python syntax.
+3. Set up Node.js 20 and run `node --check` on every JavaScript file in `frontend/js/`.
+4. Validate the Compose configuration with `docker compose config --quiet`, using CI-only test environment variables.
+5. Build and start the services with `docker compose up -d --build`.
+6. Check the frontend at `http://localhost:8080/` and the backend health endpoint at `http://localhost:8080/api/health`, using curl retries to allow for startup time.
+7. Always run `docker compose down -v` to remove the test containers and database Volume from the CI runner.
+
+The workflow does not log in to Docker Hub, publish Docker images, or deploy the application. The CI database credentials are temporary test values, not real secrets.
+
 ## REST API
 
-Base URL: `http://127.0.0.1:5000/api`
+Base URL: `http://127.0.0.1:5000/api` for local development, or `http://localhost:8080/api` when running with Docker.
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
@@ -253,3 +353,14 @@ The `tasks` table contains the following columns:
 - **"Cannot connect to the database":** Make sure PostgreSQL is running and the database has been created. Check the host, port, database name, user, and password in `backend/.env`.
 - **"Cannot connect to the backend":** Make sure Flask is running on `127.0.0.1:5000` and that `API_BASE` in `frontend/js/api.js` points to the same address.
 - **Port already in use:** Change `FLASK_PORT` in `backend/.env`, then update `API_BASE` in `frontend/js/api.js` accordingly.
+- **Docker Desktop is not running:** `docker compose` commands may fail with errors such as "Cannot connect to the Docker daemon". Start Docker Desktop, wait until it is running, and retry. You can verify with `docker info`.
+- **Port 8080 is already in use:** Stop the process using that port, or change the left side of the `"8080:80"` mapping in `docker-compose.yml` and use the new URL. On Windows, `netstat -ano | findstr :8080` can help identify the process.
+- **`POSTGRES_PASSWORD is required` or `DB_PASSWORD is required`:** Create the root `.env` from `.env.docker.example` and set both passwords. Compose refuses to start when either variable is missing.
+- **The database still uses an old password after `.env` is changed:** PostgreSQL applies `POSTGRES_PASSWORD` only when it initializes an empty data directory. An existing `postgres_data` Volume keeps the original credentials. Either restore the old password in `.env`, or reset the database with `docker compose down -v` (this deletes all task data) and start the containers again.
+- **View container logs:**
+
+```powershell
+docker compose logs
+docker compose logs backend
+docker compose logs db
+```
