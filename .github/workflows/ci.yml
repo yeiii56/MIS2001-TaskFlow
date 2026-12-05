@@ -1,0 +1,72 @@
+name: TaskFlow CI/CD
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+    branches:
+      - master
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+
+    env:
+      POSTGRES_DB: taskflow
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ci_test_password
+      DB_HOST: db
+      DB_PORT: "5432"
+      DB_NAME: taskflow
+      DB_USER: postgres
+      DB_PASSWORD: ci_test_password
+      FLASK_DEBUG: "0"
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Check Python syntax
+        run: python -m compileall -q backend
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Check JavaScript syntax
+        run: |
+          for file in frontend/js/*.js; do
+            node --check "$file"
+          done
+
+      - name: Validate Docker Compose configuration
+        run: docker compose config --quiet
+
+      - name: Build and start Docker services
+        run: docker compose up -d --build
+
+      - name: Verify frontend is reachable
+        run: >
+          curl --fail --silent --show-error --output /dev/null
+          --retry 30 --retry-delay 2 --retry-connrefused
+          http://localhost:8080/
+
+      - name: Verify backend health endpoint
+        run: >
+          curl --fail --silent --show-error
+          --retry 30 --retry-delay 2 --retry-connrefused
+          http://localhost:8080/api/health
+
+      - name: Clean up test containers and volumes
+        if: always()
+        run: docker compose down -v
