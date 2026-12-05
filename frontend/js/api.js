@@ -1,7 +1,10 @@
 /* 与 Flask 后端通信的 REST API 封装。 */
 
-// 后端地址：如修改了 backend/.env 中的 FLASK_PORT，请同步修改这里
-const API_BASE = "http://127.0.0.1:5000/api";
+// 本地开发：前端运行在 5500，直接访问 5000 端口的 Flask。
+// Docker：前端由 Nginx 提供，API 使用同源相对路径，由 Nginx 反向代理到 Flask。
+const API_BASE = window.location.port === "5500"
+  ? "http://127.0.0.1:5000/api"
+  : "/api";
 
 // 后端校验信息为中文，这里统一转换为英文展示
 const ERROR_MESSAGE_MAP = {
@@ -18,7 +21,7 @@ const ERROR_MESSAGE_MAP = {
 };
 
 const DB_ERROR_MESSAGE =
-  "Cannot connect to the database. Make sure PostgreSQL is running and backend/.env is configured correctly.";
+  "Cannot connect to the database. Please check the database service and environment configuration.";
 
 function translateErrorMessage(message) {
   if (!message) return "Request failed. Please try again.";
